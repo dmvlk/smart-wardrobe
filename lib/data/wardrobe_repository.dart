@@ -20,6 +20,71 @@ class _Feedback {
   final List<String> itemIds;
 }
 
+const _dbVersion = 2;
+
+Future<void> _createCoreTables(Database db) async {
+  await db.execute('CREATE TABLE items('
+      'id TEXT PRIMARY KEY, category TEXT NOT NULL, '
+      'original_file TEXT NOT NULL, cutout_file TEXT NOT NULL, '
+      'created_at INTEGER NOT NULL)');
+
+  await db.execute('CREATE TABLE styles('
+      'id TEXT PRIMARY KEY, name TEXT NOT NULL, '
+      'is_built_in INTEGER NOT NULL)');
+}
+
+Future<void> _createLinkTables(Database db) async {
+  await db.execute('CREATE TABLE item_styles('
+      'item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE, '
+      'style_id TEXT NOT NULL REFERENCES styles(id) ON DELETE CASCADE, '
+      'PRIMARY KEY(item_id, style_id))');
+      
+  await db.execute('CREATE TABLE outfit_feedback('
+      'outfit_key TEXT PRIMARY KEY, '
+      "verdict TEXT NOT NULL CHECK(verdict IN ('liked', 'disliked')))");
+      
+  await db.execute('CREATE TABLE outfit_feedback_items('
+      'outfit_key TEXT NOT NULL '
+      'REFERENCES outfit_feedback(outfit_key) ON DELETE CASCADE, '
+      'item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE, '
+      'PRIMARY KEY(outfit_key, item_id))');
+}
+
+Future<void> _migrateTo2(Database db) async {
+  await db.execute('ALTER TABLE item_styles RENAME TO item_styles_v1');
+
+  await db.execute('ALTER TABLE outfit_feedback RENAME TO outfit_feedback_v1');
+
+  await _createLinkTables(db);
+
+  await db.execute('INSERT INTO item_styles(item_id, style_id) '
+      'SELECT item_id, style_id FROM item_styles_v1 '
+      'WHERE item_id IN (SELECT id FROM items) '
+      'AND style_id IN (SELECT id FROM styles)');
+
+  final existing = {
+    for (final r in await db.query('items', columns: ['id'])) r['id'] as String,
+  };
+  for (final r in await db.query('outfit_feedback_v1')) {
+    final ids = (r['item_ids'] as String).split('|');
+
+    if (!ids.every(existing.contains)) continue;
+    await db.insert('outfit_feedback', {
+      'outfit_key': r['outfit_key'],
+      'verdict': r['verdict'],
+    });
+    for (final id in ids) {
+      await db.insert('outfit_feedback_items', {
+        'outfit_key': r['outfit_key'],
+        'item_id': id,
+      });
+    }
+  }
+
+  await db.execute('DROP TABLE item_styles_v1');
+
+  await db.execute('DROP TABLE outfit_feedback_v1');
+}
 class WardrobeRepository extends ChangeNotifier {
   WardrobeRepository._(this._db, this._dir, this._remover);
 
@@ -40,21 +105,11 @@ class WardrobeRepository extends ChangeNotifier {
 
     final db = await openDatabase(
       p.join(docs.path, 'wardrobe.db'),
-      version: 1,
+      version: _dbVersion,
+      onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
       onCreate: (db, version) async {
-        await db.execute('CREATE TABLE items('
-            'id TEXT PRIMARY KEY, category TEXT NOT NULL, '
-            'original_file TEXT NOT NULL, cutout_file TEXT NOT NULL, '
-            'created_at INTEGER NOT NULL)');
-        await db.execute('CREATE TABLE styles('
-            'id TEXT PRIMARY KEY, name TEXT NOT NULL, '
-            'is_built_in INTEGER NOT NULL)');
-        await db.execute('CREATE TABLE item_styles('
-            'item_id TEXT NOT NULL, style_id TEXT NOT NULL, '
-            'PRIMARY KEY(item_id, style_id))');
-        await db.execute('CREATE TABLE outfit_feedback('
-            'outfit_key TEXT PRIMARY KEY, verdict TEXT NOT NULL, '
-            'item_ids TEXT NOT NULL)');
+        await _createCoreTables(db);
+        await _createLinkTables(db);
         for (final s in Style.builtIn) {
           await db.insert('styles', {
             'id': s.id,
@@ -62,6 +117,9 @@ class WardrobeRepository extends ChangeNotifier {
             'is_built_in': 1,
           });
         }
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) await _migrateTo2(db);
       },
     );
 
@@ -104,12 +162,20 @@ class WardrobeRepository extends ChangeNotifier {
         ),
     ];
 
+    final feedbackItems = <String, List<String>>{};
+    for (final r in await _db.query('outfit_feedback_items')) {
+      feedbackItems
+          .putIfAbsent(r['outfit_key'] as String, () => [])
+          .add(r['item_id'] as String);
+    }
+
     _feedback.clear();
-    for (final r in await _db.query('outfit_feedback')) {
+    for (final r in await _db.query('outfit_feedback', orderBy: 'rowid DESC')) {
+      final key = r['outfit_key'] as String;
       _feedback.add(_Feedback(
-        r['outfit_key'] as String,
+        key,
         r['verdict'] == 'liked',
-        (r['item_ids'] as String).split('|'),
+        feedbackItems[key] ?? [],
       ));
     }
   }
@@ -156,17 +222,15 @@ class WardrobeRepository extends ChangeNotifier {
     return item;
   }
 
-  Future<void> deleteItem(Item item) async {
-    final stale =
-        _feedback.where((f) => f.itemIds.contains(item.id)).toList();
+  Future<void> deleteItem(Item item) async {    
     await _db.transaction((txn) async {
+      await txn.rawDelete(
+        'DELETE FROM outfit_feedback WHERE outfit_key IN '
+        '(SELECT outfit_key FROM outfit_feedback_items WHERE item_id = ?)',
+        [item.id],
+      );
+
       await txn.delete('items', where: 'id = ?', whereArgs: [item.id]);
-      await txn
-          .delete('item_styles', where: 'item_id = ?', whereArgs: [item.id]);
-      for (final f in stale) {
-        await txn.delete('outfit_feedback',
-            where: 'outfit_key = ?', whereArgs: [f.key]);
-      }
     });
     for (final name in [item.originalFile, item.cutoutFile]) {
       final file = File(p.join(_dir.path, name));
@@ -220,15 +284,23 @@ class WardrobeRepository extends ChangeNotifier {
       liked,
       outfit.items.map((i) => i.id).toList(),
     );
-    await _db.insert(
-      'outfit_feedback',
-      {
+    await _db.transaction((txn) async {
+      await txn.delete(
+        'outfit_feedback',
+        where: 'outfit_key = ?',
+        whereArgs: [fb.key],
+      );
+      await txn.insert('outfit_feedback', {
         'outfit_key': fb.key,
         'verdict': liked ? 'liked' : 'disliked',
-        'item_ids': fb.itemIds.join('|'),
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+      });
+      for (final id in fb.itemIds) {
+        await txn.insert('outfit_feedback_items', {
+          'outfit_key': fb.key,
+          'item_id': id,
+        });
+      }
+    });
     _feedback.removeWhere((f) => f.key == fb.key);
     _feedback.insert(0, fb);
     notifyListeners();
