@@ -10,21 +10,21 @@ import '../app_style.dart';
 
 extension GarmentSize on Category {
   Size get cm => switch (this) {
-        Category.cap => const Size(26, 16),
-        Category.beanie => const Size(22, 24),
-        Category.tshirt => const Size(66, 72),
-        Category.shirt => const Size(62, 76),
-        Category.hoodie => const Size(70, 74),
-        Category.sweatshirt => const Size(72, 70),
-        Category.cardigan => const Size(66, 70),
-        Category.jacket => const Size(76, 76),
-        Category.trousers => const Size(42, 105),
-        Category.jeans => const Size(42, 105),
-        Category.shorts => const Size(46, 50),
-        Category.sneakers => const Size(32, 22),
-        Category.shoes => const Size(32, 20),
-        Category.sandals => const Size(30, 16),
-      };
+    Category.cap => const Size(26, 16),
+    Category.beanie => const Size(22, 24),
+    Category.tshirt => const Size(66, 72),
+    Category.shirt => const Size(62, 76),
+    Category.hoodie => const Size(70, 74),
+    Category.sweatshirt => const Size(72, 70),
+    Category.cardigan => const Size(66, 70),
+    Category.jacket => const Size(76, 76),
+    Category.trousers => const Size(42, 105),
+    Category.jeans => const Size(42, 105),
+    Category.shorts => const Size(46, 50),
+    Category.sneakers => const Size(32, 22),
+    Category.shoes => const Size(32, 20),
+    Category.sandals => const Size(30, 16),
+  };
 }
 
 class ItemImage extends StatelessWidget {
@@ -62,45 +62,118 @@ class OutfitCollage extends StatelessWidget {
 
   final Outfit outfit;
 
-  static const _k = 5.0;
-
   @override
   Widget build(BuildContext context) {
     Item? one(Slot s) =>
         outfit.items.where((i) => i.category.slot == s).firstOrNull;
 
     final head = one(Slot.headwear);
-    final upper = [Slot.outerwear, Slot.layer, Slot.top]
-        .map(one)
-        .whereType<Item>()
-        .toList();
+    final upper = [
+      Slot.outerwear,
+      Slot.layer,
+      Slot.top,
+    ].map(one).whereType<Item>().toList();
     final bottom = one(Slot.bottom);
     final feet = one(Slot.footwear);
 
-    Widget sized(Item i) {
-      final s = i.category.cm;
-      return Padding(
-        padding: const EdgeInsets.all(4),
-        child: ItemImage(item: i, width: s.width * _k, height: s.height * _k),
-      );
-    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final height = constraints.maxHeight;
 
-    return FittedBox(
-      fit: BoxFit.contain,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (head != null) sized(head),
-          if (upper.isNotEmpty)
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [for (final i in upper) sized(i)],
+        Widget placed(
+          Item item, {
+          required double centerX,
+          required double top,
+          required double maxWidth,
+          required double maxHeight,
+        }) {
+          final garmentSize = item.category.cm;
+          final garmentWidth =
+              maxWidth < maxHeight * garmentSize.width / garmentSize.height
+              ? maxWidth
+              : maxHeight * garmentSize.width / garmentSize.height;
+          final garmentHeight =
+              garmentWidth * garmentSize.height / garmentSize.width;
+          return Positioned(
+            left: centerX - garmentWidth / 2,
+            top: top,
+            width: garmentWidth,
+            height: garmentHeight,
+            child: ItemImage(
+              item: item,
+              width: garmentWidth,
+              height: garmentHeight,
             ),
-          if (bottom != null) sized(bottom),
-          if (feet != null) sized(feet),
-        ],
-      ),
+          );
+        }
+
+        final layers = <Widget>[];
+        if (head != null) {
+          layers.add(
+            placed(
+              head,
+              centerX: width * .5,
+              top: height * .02,
+              maxWidth: width * .42,
+              maxHeight: height * .11,
+            ),
+          );
+        }
+        if (bottom != null) {
+          layers.add(
+            placed(
+              bottom,
+              centerX: width * .5,
+              top: height * .38,
+              maxWidth: width * .48,
+              maxHeight: height * .48,
+            ),
+          );
+        }
+        if (feet != null) {
+          layers.add(
+            placed(
+              feet,
+              centerX: width * .5,
+              top: height * .85,
+              maxWidth: width * .58,
+              maxHeight: height * .15,
+            ),
+          );
+        }
+
+        final mainUpper = upper.firstOrNull;
+        if (mainUpper != null) {
+          final backgroundLayers = upper
+              .where((item) => item.id != mainUpper.id)
+              .toList();
+          for (var i = 0; i < backgroundLayers.length; i++) {
+            final item = backgroundLayers[i];
+            final scale = item.category.slot == Slot.top ? .85 : 1.0;
+            layers.add(
+              placed(
+                item,
+                centerX: width * (.66 + i * .02),
+                top: height * .12,
+                maxWidth: width * .68 * scale,
+                maxHeight: height * .34 * scale,
+              ),
+            );
+          }
+          layers.add(
+            placed(
+              mainUpper,
+              centerX: width * .5,
+              top: height * .12,
+              maxWidth: width * .68,
+              maxHeight: height * .34,
+            ),
+          );
+        }
+
+        return Stack(clipBehavior: Clip.none, children: layers);
+      },
     );
   }
 }

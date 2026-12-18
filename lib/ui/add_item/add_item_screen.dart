@@ -6,7 +6,9 @@ import 'package:provider/provider.dart';
 
 import '../../data/wardrobe_repository.dart';
 import '../../domain/category.dart';
+import '../../domain/named_color.dart';
 import '../app_style.dart';
+import '../widgets/color_picker.dart';
 
 class AddItemScreen extends StatefulWidget {
   const AddItemScreen({super.key});
@@ -17,10 +19,13 @@ class AddItemScreen extends StatefulWidget {
 
 class _AddItemScreenState extends State<AddItemScreen> {
   Uint8List? _photo;
+  PreparedPhoto? _prepared;
+  NamedColor? _color;
   bool _secondStep = false;
   Category? _category;
   final Set<String> _styleIds = {};
-  bool _saving = false;
+  bool _busy = false;
+  String _busyText = '';
 
   Future<void> _choosePhoto() async {
     final source = await showModalBottomSheet<ImageSource>(
@@ -49,7 +54,39 @@ class _AddItemScreenState extends State<AddItemScreen> {
     if (file == null) return;
     final bytes = await file.readAsBytes();
     if (!mounted) return;
-    setState(() => _photo = bytes);
+    setState(() {
+      _photo = bytes;
+      _prepared = null;
+      _color = null;
+    });
+  }
+
+  Future<void> _next() async {
+    if (_prepared == null) {
+      final repo = context.read<WardrobeRepository>();
+      final messenger = ScaffoldMessenger.of(context);
+      setState(() {
+        _busy = true;
+        _busyText = 'Вырезаем фон и определяем цвет...';
+      });
+      try {
+        final prepared = await repo.prepare(_photo!);
+        if (!mounted) return;
+        setState(() {
+          _prepared = prepared;
+          _color = prepared.color;
+          _busy = false;
+        });
+      } catch (e) {
+        if (!mounted) return;
+        setState(() => _busy = false);
+        messenger.showSnackBar(
+          SnackBar(content: Text('Не удалось обработать фото: $e')),
+        );
+        return;
+      }
+    }
+    setState(() => _secondStep = true);
   }
 
   void _selectCategory(Category c) {
@@ -99,18 +136,23 @@ class _AddItemScreenState extends State<AddItemScreen> {
     }
     final repo = context.read<WardrobeRepository>();
     final navigator = Navigator.of(context);
-    setState(() => _saving = true);
+    setState(() {
+      _busy = true;
+      _busyText = 'Сохраняем...';
+    });
     try {
       await repo.addItem(
         photo: _photo!,
+        cutout: _prepared!.cutout,
         category: _category!,
         styleIds: Set.of(_styleIds),
+        color: _color!,
       );
       navigator.pop();
       messenger.showSnackBar(const SnackBar(content: Text('Вещь добавлена')));
     } catch (e) {
       if (!mounted) return;
-      setState(() => _saving = false);
+      setState(() => _busy = false);
       messenger.showSnackBar(SnackBar(content: Text('Ошибка: $e')));
     }
   }
@@ -119,14 +161,14 @@ class _AddItemScreenState extends State<AddItemScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: accentAppBar(title: const Text('Новая вещь')),
-      body: _saving
-          ? const Center(
+      body: _busy
+          ? Center(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  CircularProgressIndicator(),
-                  SizedBox(height: 16),
-                  Text('Вырезаем фон...'),
+                  const CircularProgressIndicator(),
+                  const SizedBox(height: 16),
+                  Text(_busyText),
                 ],
               ),
             )
@@ -179,8 +221,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
       ),
       const SizedBox(height: 24),
       FilledButton(
-        onPressed:
-            _photo == null ? null : () => setState(() => _secondStep = true),
+        onPressed: _photo == null ? null : _next,
         child: const Text('Далее'),
       ),
     ];
@@ -189,12 +230,26 @@ class _AddItemScreenState extends State<AddItemScreen> {
   List<Widget> _stepTwo() {
     final repo = context.watch<WardrobeRepository>();
     final titleStyle = Theme.of(context).textTheme.titleMedium;
+    final hintStyle = Theme.of(context).textTheme.bodySmall;
     return [
       SizedBox(
-        height: 160,
-        child: Image.memory(_photo!, fit: BoxFit.contain),
+        height: 200,
+        child: Image.memory(_prepared!.cutout, fit: BoxFit.contain),
       ),
       const SizedBox(height: 16),
+      Text('Цвет вещи', style: titleStyle),
+      const SizedBox(height: 4),
+      Text(
+        'Определён автоматически: ${_prepared!.color.title}. '
+        'Если не совпадает, выберите другой.',
+        style: hintStyle,
+      ),
+      const SizedBox(height: 10),
+      ColorPalette(
+        selected: _color,
+        onSelected: (c) => setState(() => _color = c),
+      ),
+      const SizedBox(height: 20),
       Text('Тип вещи', style: titleStyle),
       const SizedBox(height: 8),
       Wrap(

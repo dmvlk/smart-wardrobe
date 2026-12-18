@@ -1,4 +1,5 @@
 import 'category.dart';
+import 'named_color.dart';
 
 class Item {
   const Item({
@@ -8,6 +9,7 @@ class Item {
     required this.cutoutFile,
     required this.styleIds,
     required this.createdAt,
+    required this.color,
   });
 
   final String id;
@@ -18,4 +20,16 @@ class Item {
 
   final Set<String> styleIds;
   final DateTime createdAt;
+  
+  final NamedColor color;
+
+  Item copyWith({NamedColor? color}) => Item(
+        id: id,
+        category: category,
+        originalFile: originalFile,
+        cutoutFile: cutoutFile,
+        styleIds: styleIds,
+        color: color ?? this.color,
+        createdAt: createdAt,
+      );
 }

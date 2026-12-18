@@ -50,6 +50,7 @@ class _RecommendationsScreenState extends State<RecommendationsScreen> {
       styles: repo.styles,
       excludedKeys: excluded,
       count: _batch,
+      favoriteColor: repo.favoriteColor,
     );
     _exhausted = fresh.isEmpty;
     _feed.addAll(fresh);
@@ -103,6 +104,7 @@ class _RecommendationsScreenState extends State<RecommendationsScreen> {
   @override
   Widget build(BuildContext context) {
     final repo = context.watch<WardrobeRepository>();
+
     if (_version != repo.generationVersion) {
       _version = repo.generationVersion;
       _reset(repo);

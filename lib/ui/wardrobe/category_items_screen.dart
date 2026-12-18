@@ -5,6 +5,7 @@ import '../../data/wardrobe_repository.dart';
 import '../../domain/category.dart';
 import '../../domain/item.dart';
 import '../app_style.dart';
+import '../widgets/color_picker.dart';
 import '../widgets/outfit_widgets.dart';
 
 class CategoryItemsScreen extends StatefulWidget {
@@ -79,6 +80,8 @@ class _CategoryItemsScreenState extends State<CategoryItemsScreen> {
   }
 }
 
+enum _ItemAction { delete, color }
+
 class _ItemTile extends StatelessWidget {
   const _ItemTile({required this.item});
   final Item item;
@@ -90,7 +93,7 @@ class _ItemTile extends StatelessWidget {
         .map((s) => s.name)
         .join(', ');
 
-    final delete = await showDialog<bool>(
+    final action = await showDialog<_ItemAction>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: Colors.white,
@@ -101,22 +104,43 @@ class _ItemTile extends StatelessWidget {
           children: [
             SizedBox(height: 240, child: ItemImage(item: item)),
             const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                ColorDot(color: item.color),
+                const SizedBox(width: 8),
+                Text(item.color.title),
+              ],
+            ),
+            const SizedBox(height: 8),
             Text(styleNames.isEmpty ? 'Без стиля' : styleNames),
           ],
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
+            onPressed: () => Navigator.pop(ctx, _ItemAction.delete),
             child: const Text('Удалить'),
           ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, _ItemAction.color),
+            child: const Text('Цвет'),
+          ),
           FilledButton(
-            onPressed: () => Navigator.pop(ctx, false),
+            onPressed: () => Navigator.pop(ctx),
             child: const Text('Закрыть'),
           ),
         ],
       ),
     );
-    if (delete != true || !context.mounted) return;
+    if (action == null || !context.mounted) return;
+
+    if (action == _ItemAction.color) {
+      final picked = await pickColor(context, current: item.color);
+      if (picked != null && picked != item.color) {
+        await repo.setColor(item, picked);
+      }
+      return;
+    }
 
     final confirmed = await showDialog<bool>(
       context: context,

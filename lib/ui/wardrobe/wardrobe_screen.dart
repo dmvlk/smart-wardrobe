@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../data/wardrobe_repository.dart';
 import '../../domain/category.dart';
 import '../app_style.dart';
+import '../widgets/color_stats_card.dart';
 import '../widgets/outfit_widgets.dart';
 import 'category_items_screen.dart';
 import 'custom_outfit_screen.dart';
@@ -122,6 +123,7 @@ class _FavoritesTab extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.only(top: 8, bottom: 96),
       children: [
+        ColorStatsCard(stats: repo.colorStats),
         for (final o in list)
           OutfitTile(
             outfit: o,

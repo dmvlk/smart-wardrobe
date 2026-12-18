@@ -8,10 +8,13 @@ import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
 import '../domain/category.dart';
+import '../domain/color_stats.dart';
 import '../domain/item.dart';
+import '../domain/named_color.dart';
 import '../domain/outfit.dart';
 import '../domain/style.dart';
 import '../services/background_remover.dart';
+import '../services/color_extractor.dart';
 
 class _Feedback {
   _Feedback(this.key, this.liked, this.itemIds);
@@ -20,13 +23,19 @@ class _Feedback {
   final List<String> itemIds;
 }
 
-const _dbVersion = 2;
+class PreparedPhoto {
+  const PreparedPhoto(this.cutout, this.color);
+  final Uint8List cutout;
+  final NamedColor color;
+}
+
+const _dbVersion = 3;
 
 Future<void> _createCoreTables(Database db) async {
   await db.execute('CREATE TABLE items('
       'id TEXT PRIMARY KEY, category TEXT NOT NULL, '
       'original_file TEXT NOT NULL, cutout_file TEXT NOT NULL, '
-      'created_at INTEGER NOT NULL)');
+      'created_at INTEGER NOT NULL, color TEXT)');
 
   await db.execute('CREATE TABLE styles('
       'id TEXT PRIMARY KEY, name TEXT NOT NULL, '
@@ -86,11 +95,12 @@ Future<void> _migrateTo2(Database db) async {
   await db.execute('DROP TABLE outfit_feedback_v1');
 }
 class WardrobeRepository extends ChangeNotifier {
-  WardrobeRepository._(this._db, this._dir, this._remover);
+  WardrobeRepository._(this._db, this._dir, this._remover, this._extractor);
 
   final Database _db;
   final Directory _dir;
   final BackgroundRemover _remover;
+  final ColorExtractor _extractor;
 
   List<Item> items = [];
   List<Style> styles = [];
@@ -120,11 +130,18 @@ class WardrobeRepository extends ChangeNotifier {
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _migrateTo2(db);
+        if (oldVersion < 3) {
+          await db.execute('ALTER TABLE items ADD COLUMN color TEXT');
+        }
       },
     );
 
-    final repo =
-        WardrobeRepository._(db, dir, const ColorBackgroundRemover());
+    final repo = WardrobeRepository._(
+      db,
+      dir,
+      const ColorBackgroundRemover(),
+      const KMeansColorExtractor(),
+    );
     await repo._load();
     return repo;
   }
@@ -149,18 +166,31 @@ class WardrobeRepository extends ChangeNotifier {
     }
 
     final itemRows = await _db.query('items', orderBy: 'created_at DESC');
-    items = [
-      for (final r in itemRows)
-        Item(
-          id: r['id'] as String,
-          category: Category.values.byName(r['category'] as String),
-          originalFile: r['original_file'] as String,
-          cutoutFile: r['cutout_file'] as String,
-          styleIds: links[r['id'] as String] ?? {},
-          createdAt:
-              DateTime.fromMillisecondsSinceEpoch(r['created_at'] as int),
-        ),
-    ];
+    final loaded = <Item>[];
+    for (final r in itemRows) {
+      final id = r['id'] as String;
+      var color = NamedColor.fromName(r['color'] as String?);
+      if (color == null) {
+
+        color = await _detectSavedColor(r['cutout_file'] as String);
+        await _db.update(
+          'items',
+          {'color': color.name},
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+      }
+      loaded.add(Item(
+        id: id,
+        category: Category.values.byName(r['category'] as String),
+        originalFile: r['original_file'] as String,
+        cutoutFile: r['cutout_file'] as String,
+        styleIds: links[id] ?? {},
+        color: color,
+        createdAt: DateTime.fromMillisecondsSinceEpoch(r['created_at'] as int),
+      ));
+    }
+    items = loaded;
 
     final feedbackItems = <String, List<String>>{};
     for (final r in await _db.query('outfit_feedback_items')) {
@@ -180,15 +210,36 @@ class WardrobeRepository extends ChangeNotifier {
     }
   }
 
+  Future<NamedColor> _detectSavedColor(String cutoutFileName) async {
+    try {
+      final bytes = await File(p.join(_dir.path, cutoutFileName)).readAsBytes();
+      return await _extractor.dominantColor(bytes);
+    } catch (_) {
+      return NamedColor.gray;
+    }
+  }
+
   File cutoutFile(Item item) => File(p.join(_dir.path, item.cutoutFile));
 
   // вещи
+  Future<PreparedPhoto> prepare(Uint8List photo) async {
+    final cutout = await _remover.remove(photo);
+    NamedColor color;
+    try {
+      color = await _extractor.dominantColor(cutout);
+    } catch (_) {
+      color = NamedColor.gray;
+    }
+    return PreparedPhoto(cutout, color);
+  }
+
   Future<Item> addItem({
     required Uint8List photo,
+    required Uint8List cutout,
     required Category category,
     required Set<String> styleIds,
+    required NamedColor color,
   }) async {
-    final cutout = await _remover.remove(photo);
     final id = const Uuid().v4();
     final originalFile = '$id-original';
     final cutoutFileName = '$id.png';
@@ -201,6 +252,7 @@ class WardrobeRepository extends ChangeNotifier {
       originalFile: originalFile,
       cutoutFile: cutoutFileName,
       styleIds: styleIds,
+      color: color,
       createdAt: DateTime.now(),
     );
     await _db.transaction((txn) async {
@@ -210,6 +262,7 @@ class WardrobeRepository extends ChangeNotifier {
         'original_file': originalFile,
         'cutout_file': cutoutFileName,
         'created_at': item.createdAt.millisecondsSinceEpoch,
+        'color': color.name,
       });
       for (final s in styleIds) {
         await txn.insert('item_styles', {'item_id': id, 'style_id': s});
@@ -222,8 +275,22 @@ class WardrobeRepository extends ChangeNotifier {
     return item;
   }
 
+  Future<void> setColor(Item item, NamedColor color) async {
+    await _db.update(
+      'items',
+      {'color': color.name},
+      where: 'id = ?',
+      whereArgs: [item.id],
+    );
+    final i = items.indexWhere((x) => x.id == item.id);
+    if (i >= 0) items[i] = items[i].copyWith(color: color);
+    generationVersion++;
+    notifyListeners();
+  }
+
   Future<void> deleteItem(Item item) async {    
     await _db.transaction((txn) async {
+      
       await txn.rawDelete(
         'DELETE FROM outfit_feedback WHERE outfit_key IN '
         '(SELECT outfit_key FROM outfit_feedback_items WHERE item_id = ?)',
@@ -267,6 +334,10 @@ class WardrobeRepository extends ChangeNotifier {
 
   List<Outfit> get favorites => _outfitsWhere(liked: true);
   List<Outfit> get disliked => _outfitsWhere(liked: false);
+
+  ColorStats get colorStats => ColorStats.of(favorites);
+
+  NamedColor? get favoriteColor => colorStats.favorite;
 
   List<Outfit> _outfitsWhere({required bool liked}) {
     final byId = {for (final i in items) i.id: i};
