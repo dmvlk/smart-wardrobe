@@ -85,6 +85,52 @@ void main() {
           .generate(items: items, styles: styles, excludedKeys: {}, count: 1);
       expect(result.first.items.any((i) => i.category == Category.jacket), isTrue);
     });
+
+    test('шапка не добавляется в образ без куртки', () {
+      final w = {Style.winterId};
+      final items = [
+        makeItem('t', Category.hoodie, NamedColor.gray, styles: w),
+        makeItem('b', Category.shorts, NamedColor.black, styles: w),
+        makeItem('s', Category.sneakers, NamedColor.white, styles: w),
+        makeItem('h', Category.beanie, NamedColor.red, styles: w),
+      ];
+      final result = OutfitGenerator(random: Random(6))
+          .generate(items: items, styles: styles, excludedKeys: {}, count: 4);
+
+      expect(result, isNotEmpty);
+      expect(
+        result.every(
+          (outfit) =>
+              outfit.items.every((item) => item.category != Category.beanie),
+        ),
+        isTrue,
+      );
+    });
+
+    test('головной убор добавляется только вместе с курткой', () {
+      final w = {Style.winterId};
+      final items = [
+        makeItem('t', Category.hoodie, NamedColor.gray, styles: w),
+        makeItem('b', Category.jeans, NamedColor.navy, styles: w),
+        makeItem('s', Category.sneakers, NamedColor.black, styles: w),
+        makeItem('j', Category.jacket, NamedColor.black, styles: w),
+        makeItem('h', Category.beanie, NamedColor.red, styles: w),
+      ];
+      final result = OutfitGenerator(random: Random(7))
+          .generate(items: items, styles: styles, excludedKeys: {}, count: 4);
+
+      final outfitsWithHeadwear = result.where(
+        (outfit) =>
+            outfit.items.any((item) => item.category == Category.beanie),
+      );
+      expect(outfitsWithHeadwear, isNotEmpty);
+      for (final outfit in outfitsWithHeadwear) {
+        expect(
+          outfit.items.any((item) => item.category == Category.jacket),
+          isTrue,
+        );
+      }
+    });
   });
 
   group('подбор образов: цвет', () {

@@ -121,13 +121,14 @@ class OutfitCollage extends StatelessWidget {
           );
         }
         if (bottom != null) {
+          final scale = bottom.category == Category.shorts ? .75 : 1.0;
           layers.add(
             placed(
               bottom,
               centerX: width * .5,
               top: height * .38,
-              maxWidth: width * .48,
-              maxHeight: height * .48,
+              maxWidth: width * .48 * scale,
+              maxHeight: height * .48 * scale,
             ),
           );
         }

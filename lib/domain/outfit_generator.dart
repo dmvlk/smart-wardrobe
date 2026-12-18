@@ -103,7 +103,8 @@ class OutfitGenerator {
     }
 
     final headwear = bySlot[Slot.headwear];
-    if (headwear != null && _chance(0.3)) {
+    final hasJacket = chosen.any((item) => item.category == Category.jacket);
+    if (headwear != null && hasJacket && _chance(0.3)) {
       chosen.add(_pick(headwear));
     }
     return Outfit(chosen);
